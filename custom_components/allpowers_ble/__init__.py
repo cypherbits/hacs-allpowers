@@ -45,7 +45,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         change: bluetooth.BluetoothChange,
     ) -> None:
         """Update from a BLE callback"""
-        _LOGGER.warning("_async_update_ble")
+        _LOGGER.debug("BLE advertisement received from %s", service_info.address)
         allpowers_ble.set_ble_device_and_advertisement_data(
             service_info.device, service_info.advertisement
         )
@@ -55,7 +55,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass,
             _async_update_ble,
             BluetoothCallbackMatcher({ADDRESS: address}),
-            bluetooth.BluetoothScanningMode.ACTIVE,
+            # The integration only consumes GATT notifications, never scan
+            # response data, so passive scanning is enough. Active scanning
+            # competes with other BLE consumers (ble_monitor, bermuda) and
+            # makes the adapter flip scan windows while connecting.
+            bluetooth.BluetoothScanningMode.PASSIVE,
         )
     )
 

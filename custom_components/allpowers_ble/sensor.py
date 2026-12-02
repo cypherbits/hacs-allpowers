@@ -120,7 +120,13 @@ class AllpowersBLESensor(
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator"""
-        self._attr_native_value = getattr(self._device, self._key)
+        value = getattr(self._device, self._key)
+        # Notifications arrive in bursts (~1/s per battery): only write the
+        # state when the value actually changed, otherwise every notification
+        # fires a state_changed event and wakes up listeners for nothing.
+        if value == self._attr_native_value:
+            return
+        self._attr_native_value = value
         self.async_write_ha_state()
 
     @property

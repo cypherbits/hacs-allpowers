@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -20,6 +19,11 @@ from .const import CHARACTERISTIC_NOTIFY, CHARACTERISTIC_WRITE
 from .models import AllpowersState
 
 BLEAK_BACKOFF_TIME = 0.25
+# Reconnection must be bounded: an out-of-range device must never turn into
+# an unbounded reconnect loop that keeps a CPU core busy.
+MAX_RECONNECT_ATTEMPTS = 10
+MAX_RECONNECT_BACKOFF = 300
+COMMAND_RETRIES = 3
 
 __version__ = "0.0.0"
 
@@ -30,8 +34,6 @@ RETRY_BACKOFF_EXCEPTIONS = (BleakDBusError,)
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER.setLevel(logging.WARN)
-
-DEFAULT_ATTEMPTS = sys.maxsize
 
 
 class CharacteristicMissingError(Exception):
@@ -57,7 +59,7 @@ class AllpowersBLE:
         self.loop = asyncio.get_running_loop()
         self._callbacks: list[Callable[[AllpowersState], None]] = []
         self._disconnected_callbacks: list[Callable[[], None]] = []
-        self._buf = b""
+        self._reconnect_task: asyncio.Task | None = None
 
     def set_ble_device_and_advertisement_data(
         self, ble_device: BLEDevice, advertisement_data: AdvertisementData
@@ -240,25 +242,48 @@ class AllpowersBLE:
             _LOGGER.debug("%s: Connected; RSSI: %s", self.name, self.rssi)
 
             self._client = client
+            self._expected_disconnect = False
+
+    def _schedule_reconnect(self) -> None:
+        """Start a reconnect task unless one is already running."""
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            return
+        self._reconnect_task = asyncio.create_task(self._reconnect())
 
     async def _reconnect(self) -> None:
-        """Attempt a reconnect."""
-        _LOGGER.debug("ensuring connection")
-        try:
-            await self._ensure_connected()
-            _LOGGER.debug("ensured connection - initialising")
-            await self.initialise()
-        except BleakNotFoundError:
-            _LOGGER.debug("failed to ensure connection - backing off")
-            await asyncio.sleep(BLEAK_BACKOFF_TIME)
-            _LOGGER.debug("reconnecting again")
-            _dummy = asyncio.create_task(self._reconnect())
+        """Attempt to reconnect with a bounded, exponential backoff."""
+        for attempt in range(1, MAX_RECONNECT_ATTEMPTS + 1):
+            delay = min(
+                BLEAK_BACKOFF_TIME * (2 ** (attempt - 1)), MAX_RECONNECT_BACKOFF
+            )
+            try:
+                await self._ensure_connected()
+                await self.initialise()
+                _LOGGER.debug(
+                    "%s: Reconnected after %s attempt(s)", self.name, attempt
+                )
+                return
+            except BLEAK_EXCEPTIONS as ex:
+                _LOGGER.debug(
+                    "%s: Reconnect attempt %s/%s failed: %s; retrying in %ss",
+                    self.name,
+                    attempt,
+                    MAX_RECONNECT_ATTEMPTS,
+                    ex,
+                    delay,
+                )
+            await asyncio.sleep(delay)
+
+        _LOGGER.warning(
+            "%s: Giving up reconnecting after %s attempts; RSSI: %s",
+            self.name,
+            MAX_RECONNECT_ATTEMPTS,
+            self.rssi,
+        )
 
     def _notification_handler(self, _sender: int, data: bytearray) -> None:
         """Handle notification responses."""
         _LOGGER.debug("%s: Notification received: %s", self.name, data.hex())
-
-        self._buf += data
 
         if len(data) <= 14: return
 
@@ -303,7 +328,7 @@ class AllpowersBLE:
             self.name,
             self.rssi,
         )
-        _dummy = asyncio.create_task(self._reconnect())
+        self._schedule_reconnect()
 
     def _disconnect(self) -> None:
         """Disconnect from device."""
@@ -327,7 +352,7 @@ class AllpowersBLE:
                 await client.stop_notify(CHARACTERISTIC_NOTIFY)
                 await client.disconnect()
 
-    @retry_bluetooth_connection_error(DEFAULT_ATTEMPTS)
+    @retry_bluetooth_connection_error(COMMAND_RETRIES)
     async def _send_command_locked(self, commands: list[bytes]) -> None:
         """Send command to device and read response."""
         try:

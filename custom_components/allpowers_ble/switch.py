@@ -88,6 +88,7 @@ class AllpowersBLESwitch(
         self._device = device
         self._attr_is_on = False
         self._last_action = None
+        self._last_state: bool | None = None
         self._key = description.key
         self.entity_description = description
         self._attr_unique_id = f"{device.address}_{self._key}"
@@ -126,13 +127,19 @@ class AllpowersBLESwitch(
             await getattr(self._device, f"set_{self._key}")(True)
         )
         if self._last_run_success:
-            self._attr_is_on = False
+            self._attr_is_on = True
             self._last_action = "On"
         self.async_write_ha_state()
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator"""
+        # Notifications arrive in bursts (~1/s per battery): skip redundant
+        # state writes so unchanged switches do not fire state_changed events.
+        is_on = self.is_on
+        if is_on == self._last_state:
+            return
+        self._last_state = is_on
         self.async_write_ha_state()
 
     @property
