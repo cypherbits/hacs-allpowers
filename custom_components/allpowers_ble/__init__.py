@@ -1,8 +1,8 @@
 import logging
-from bleak_retry_connector import BleakError, get_device
 
+from bleak_retry_connector import BLEAK_RETRY_EXCEPTIONS, get_device
 from homeassistant.components import bluetooth
-from homeassistant.components.bluetooth.match import ADDRESS, BluetoothCallbackMatcher
+from homeassistant.components.bluetooth import BluetoothCallbackMatcher
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -21,9 +21,14 @@ _LOGGER = logging.getLogger(__name__)
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Allpowers BLE battery from a config entry."""
     address: str = entry.data[CONF_ADDRESS]
-    ble_device = bluetooth.async_ble_device_from_address(
-        hass, address.upper(), True
-    ) or await get_device(address)
+    try:
+        ble_device = bluetooth.async_ble_device_from_address(
+            hass, address.upper(), True
+        ) or await get_device(address)
+    except BLEAK_RETRY_EXCEPTIONS as exc:
+        raise ConfigEntryNotReady(
+            f"Could not find Allpowers BLE battery device with address {address}"
+        ) from exc
     if not ble_device:
         raise ConfigEntryNotReady(
             f"Could not find Allpowers BLE battery device with address {address}"
@@ -33,8 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     try:
         await allpowers_ble.initialise()
-        pass
-    except BleakError as exc:
+    except BLEAK_RETRY_EXCEPTIONS as exc:
         raise ConfigEntryNotReady(
             f"Could not initialise Allpowers BLE battery device with address {address}"
         ) from exc
@@ -54,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         bluetooth.async_register_callback(
             hass,
             _async_update_ble,
-            BluetoothCallbackMatcher({ADDRESS: address}),
+            BluetoothCallbackMatcher({"address": address}),
             # The integration only consumes GATT notifications, never scan
             # response data, so passive scanning is enough. Active scanning
             # competes with other BLE consumers (ble_monitor, bermuda) and

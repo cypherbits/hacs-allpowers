@@ -1,24 +1,22 @@
 from __future__ import annotations
+
 import logging
 from typing import Any
-from bluetooth_data_tools import human_readable_name
-from bleak_retry_connector import BLEAK_RETRY_EXCEPTIONS as BLEAK_EXCEPTIONS
 
 import voluptuous as vol
-
+from bleak_retry_connector import BLEAK_RETRY_EXCEPTIONS as BLEAK_EXCEPTIONS
+from bluetooth_data_tools import human_readable_name
 from homeassistant import config_entries
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_discovered_service_info,
 )
-
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.data_entry_flow import FlowResult
 
 from .allpowers import AllpowersBLE
 from .const import DOMAIN, LOCAL_NAMES
-
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,28 +63,32 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             address = user_input[CONF_ADDRESS]
-            discovery_info = self._discovered_devices[address]
-            local_name = discovery_info.name
-            await self.async_set_unique_id(
-                discovery_info.address, raise_on_progress=False
-            )
-            self._abort_if_unique_id_configured()
-            allpowers_ble = AllpowersBLE(discovery_info.device)
-            try:
-                await allpowers_ble.initialise()
-            except BLEAK_EXCEPTIONS:
-                errors["base"] = "cannot_connect"
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.exception("Unexpected error")
+            discovery_info = self._discovered_devices.get(address)
+            if discovery_info is None:
                 errors["base"] = "unknown"
             else:
-                await allpowers_ble.stop()
-                return self.async_create_entry(
-                    title=local_name,
-                    data={
-                        CONF_ADDRESS: discovery_info.address,
-                    },
+                local_name = discovery_info.name or discovery_info.address
+                await self.async_set_unique_id(
+                    discovery_info.address, raise_on_progress=False
                 )
+                self._abort_if_unique_id_configured()
+                allpowers_ble = AllpowersBLE(discovery_info.device)
+                try:
+                    await allpowers_ble.initialise()
+                except BLEAK_EXCEPTIONS:
+                    errors["base"] = "cannot_connect"
+                except Exception:  # pylint: disable=broad-except
+                    _LOGGER.exception("Unexpected error")
+                    errors["base"] = "unknown"
+                else:
+                    return self.async_create_entry(
+                        title=local_name,
+                        data={
+                            CONF_ADDRESS: discovery_info.address,
+                        },
+                    )
+                finally:
+                    await allpowers_ble.stop()
 
         if discovery := self._discovery_info:
             self._discovered_devices[discovery.address] = discovery
@@ -97,13 +99,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await self._async_request_active_scan()
             current_addresses = self._async_current_ids()
             for discovery in async_discovered_service_info(self.hass):
+                name = discovery.name or ""
                 if (
                     discovery.address in current_addresses
                     or discovery.address in self._discovered_devices
-                    or not any(
-                        discovery.name.startswith(local_name)
-                        for local_name in LOCAL_NAMES
-                    )
+                    or not any(name.startswith(local_name) for local_name in LOCAL_NAMES)
                 ):
                     continue
                 self._discovered_devices[discovery.address] = discovery
@@ -115,7 +115,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_ADDRESS): vol.In(
                     {
-                        service_info.address: f"{service_info.name} ({service_info.address})"
+                        service_info.address: (
+                            f"{service_info.name or service_info.address} "
+                            f"({service_info.address})"
+                        )
                         for service_info in self._discovered_devices.values()
                     }
                 ),

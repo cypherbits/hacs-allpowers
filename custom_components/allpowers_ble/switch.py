@@ -1,22 +1,23 @@
+from typing import Any
+
 from homeassistant.components.switch import (
     SwitchDeviceClass,
     SwitchEntity,
     SwitchEntityDescription,
 )
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import AllpowersBLE, AllpowersBLECoordinator
+from .allpowers import AllpowersBLE
 from .const import DOMAIN
+from .coordinator import AllpowersBLECoordinator
 from .models import AllpowersBLEData
-
-from typing import Dict, Any
 
 AC_SWITCH_DESCRIPTION = SwitchEntityDescription(
     key="ac",
@@ -94,10 +95,11 @@ class AllpowersBLESwitch(
         self.entity_description = description
         self._attr_unique_id = f"{device.address}_{self._key}"
         self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device.address)},
             name=name,
+            manufacturer="Allpowers",
             connections={(dr.CONNECTION_BLUETOOTH, device.address)},
         )
-        self._icon = "mdi:light-switch"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added."""
@@ -105,6 +107,11 @@ class AllpowersBLESwitch(
         if not (last_state := await self.async_get_last_state()):
             return
         self._attr_is_on = last_state.state == STATE_ON
+        if (last_action := last_state.attributes.get("last_action")) in (
+            "On",
+            "Off",
+        ):
+            self._last_action = last_action
 
     def _device_is_on(self) -> bool:
         """Return the current state reported by the device."""
@@ -156,7 +163,7 @@ class AllpowersBLESwitch(
 
     @property
     def available(self) -> bool:
-        """Unavailable if coordinator isn't connected"""
+        """Keep switches available so commands can trigger a reconnect."""
         return True
 
     @property
@@ -165,6 +172,6 @@ class AllpowersBLESwitch(
         return not self._coordinator.connected
 
     @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes"""
         return {"last_action": self._last_action}

@@ -4,17 +4,18 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfPower, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import AllpowersBLE, AllpowersBLECoordinator
+from .allpowers import AllpowersBLE
 from .const import DOMAIN
+from .coordinator import AllpowersBLECoordinator
 from .models import AllpowersBLEData
 
 PERCENT_REMAIN_DESCRIPTION = SensorEntityDescription(
@@ -104,19 +105,26 @@ class AllpowersBLESensor(
         self._coordinator = coordinator
         self._device = device
         self._key = description.key
+        self._attr_native_value: int | None = None
         self._last_connected: bool | None = None
         self.entity_description = description
         self._attr_unique_id = f"{device.address}_{self._key}"
         self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device.address)},
             name=name,
+            manufacturer="Allpowers",
             connections={(dr.CONNECTION_BLUETOOTH, device.address)},
         )
 
     async def async_added_to_hass(self) -> None:
+        """Restore the last known value."""
         await super().async_added_to_hass()
         if not (last_state := await self.async_get_last_state()):
             return
-        self._attr_native_value = last_state.state
+        try:
+            self._attr_native_value = int(float(last_state.state))
+        except (TypeError, ValueError):
+            return
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -126,7 +134,7 @@ class AllpowersBLESensor(
         # Notifications arrive in bursts (~1/s per battery): only write the
         # state when the value actually changed, otherwise every notification
         # fires a state_changed event and wakes up listeners for nothing.
-        # Connection changes must still be written because assumed_state
+        # Connection changes must still be written because availability
         # depends on them.
         if value == self._attr_native_value and connected == self._last_connected:
             return
@@ -136,13 +144,5 @@ class AllpowersBLESensor(
 
     @property
     def available(self) -> bool:
-        """Unavailable if coordinator isn't connected"""
-        return True
-
-    @property
-    def assumed_state(self) -> bool:
-        return not self._coordinator.connected
-
-    @property
-    def native_value(self) -> str | int | None:
-        return getattr(self._device, self._key)
+        """Return True while the device is connected."""
+        return self._coordinator.connected

@@ -2,8 +2,10 @@ import logging
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from .allpowers import AllpowersBLE, AllpowersState
+
+from .allpowers import AllpowersBLE
 from .const import DOMAIN
+from .models import AllpowersState
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,21 +21,18 @@ class AllpowersBLECoordinator(DataUpdateCoordinator[None]):
             name=DOMAIN,
         )
         self._allpowers_ble = allpowers_ble
+        self.connected: bool = True
         allpowers_ble.register_callback(self._async_handle_update)
         allpowers_ble.register_disconnected_callback(self._async_handle_disconnect)
-        self.connected = True
 
     @callback
-    def _async_handle_update(self, state: AllpowersState) -> None:
-        """Just trigger the callbacks."""
-        # _LOGGER.warning("_async_handle_update")
+    def _async_handle_update(self, _state: AllpowersState) -> None:
+        """Trigger the entity callbacks."""
         self.connected = True
-        # _LOGGER.info("state", state)
         self.async_set_updated_data(None)
 
     @callback
     def _async_handle_disconnect(self) -> None:
         """Trigger the callbacks for disconnected."""
-        # _LOGGER.warning("_async_handle_disconnect")
         self.connected = False
         self.async_update_listeners()
