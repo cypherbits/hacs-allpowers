@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, TypeVar
 
 from bleak.backends.device import BLEDevice
@@ -60,13 +61,19 @@ class AllpowersBLE:
         self._callbacks: list[Callable[[AllpowersState], None]] = []
         self._disconnected_callbacks: list[Callable[[], None]] = []
         self._reconnect_task: asyncio.Task | None = None
+        self._stopped = False
 
     def set_ble_device_and_advertisement_data(
         self, ble_device: BLEDevice, advertisement_data: AdvertisementData
     ) -> None:
-        """Set the ble device."""
+        """Set the ble device and resume reconnecting if it is back in range."""
         self._ble_device = ble_device
         self._advertisement_data = advertisement_data
+        # A device that was out of range for longer than the bounded reconnect
+        # window will not produce another disconnect event. Advertisements are
+        # then the only signal that it is reachable again.
+        if not self._is_connected:
+            self._schedule_reconnect()
 
     @property
     def address(self) -> str:
@@ -170,6 +177,13 @@ class AllpowersBLE:
     async def stop(self) -> None:
         """Stop the Allpowers BLE."""
         # _LOGGER.debug("%s: Stop", self.name)
+        self._stopped = True
+        task = self._reconnect_task
+        self._reconnect_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         await self._execute_disconnect()
 
     def _fire_callbacks(self) -> None:
@@ -215,6 +229,11 @@ class AllpowersBLE:
                 CHARACTERISTIC_NOTIFY, self._notification_handler
             )
 
+    @property
+    def _is_connected(self) -> bool:
+        """Return True if the client is currently connected."""
+        return self._client is not None and self._client.is_connected
+
     async def _ensure_connected(self) -> None:
         """Ensure connection to device is established."""
         if self._connect_lock.locked():
@@ -224,11 +243,11 @@ class AllpowersBLE:
                 self.name,
                 self.rssi,
             )
-        if self._client and self._client.is_connected:
+        if self._is_connected:
             return
         async with self._connect_lock:
             # Check again while holding the lock
-            if self._client and self._client.is_connected:
+            if self._is_connected:
                 return
             _LOGGER.debug("%s: Connecting; RSSI: %s", self.name, self.rssi)
             client = await establish_connection(
@@ -246,6 +265,8 @@ class AllpowersBLE:
 
     def _schedule_reconnect(self) -> None:
         """Start a reconnect task unless one is already running."""
+        if self._stopped:
+            return
         if self._reconnect_task is not None and not self._reconnect_task.done():
             return
         self._reconnect_task = asyncio.create_task(self._reconnect())
@@ -253,6 +274,8 @@ class AllpowersBLE:
     async def _reconnect(self) -> None:
         """Attempt to reconnect with a bounded, exponential backoff."""
         for attempt in range(1, MAX_RECONNECT_ATTEMPTS + 1):
+            if self._stopped:
+                return
             delay = min(
                 BLEAK_BACKOFF_TIME * (2 ** (attempt - 1)), MAX_RECONNECT_BACKOFF
             )
@@ -264,6 +287,15 @@ class AllpowersBLE:
                 )
                 return
             except BLEAK_EXCEPTIONS as ex:
+                if attempt == MAX_RECONNECT_ATTEMPTS:
+                    _LOGGER.debug(
+                        "%s: Reconnect attempt %s/%s failed: %s",
+                        self.name,
+                        attempt,
+                        MAX_RECONNECT_ATTEMPTS,
+                        ex,
+                    )
+                    break
                 _LOGGER.debug(
                     "%s: Reconnect attempt %s/%s failed: %s; retrying in %ss",
                     self.name,
@@ -274,12 +306,13 @@ class AllpowersBLE:
                 )
             await asyncio.sleep(delay)
 
-        _LOGGER.warning(
-            "%s: Giving up reconnecting after %s attempts; RSSI: %s",
-            self.name,
-            MAX_RECONNECT_ATTEMPTS,
-            self.rssi,
-        )
+        if not self._stopped:
+            _LOGGER.warning(
+                "%s: Giving up reconnecting after %s attempts; RSSI: %s",
+                self.name,
+                MAX_RECONNECT_ATTEMPTS,
+                self.rssi,
+            )
 
     def _notification_handler(self, _sender: int, data: bytearray) -> None:
         """Handle notification responses."""

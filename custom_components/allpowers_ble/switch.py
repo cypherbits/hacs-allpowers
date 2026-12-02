@@ -5,7 +5,7 @@ from homeassistant.components.switch import (
 )
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_ON, PERCENTAGE, UnitOfPower, UnitOfTime
+from homeassistant.const import STATE_ON
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import DeviceInfo
@@ -89,6 +89,7 @@ class AllpowersBLESwitch(
         self._attr_is_on = False
         self._last_action = None
         self._last_state: bool | None = None
+        self._last_connected: bool | None = None
         self._key = description.key
         self.entity_description = description
         self._attr_unique_id = f"{device.address}_{self._key}"
@@ -104,31 +105,37 @@ class AllpowersBLESwitch(
         if not (last_state := await self.async_get_last_state()):
             return
         self._attr_is_on = last_state.state == STATE_ON
-        if "last_run_success" in last_state.attributes:
-            self._last_run_success = last_state.attributes["last_run_success"]
+
+    def _device_is_on(self) -> bool:
+        """Return the current state reported by the device."""
+        if self._key == "ac":
+            return self._device.ac_on
+        if self._key == "dc":
+            return self._device.dc_on
+        if self._key == "torch":
+            return self._device.light_on
+        return False
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn entity off"""
         if self._key not in ["ac", "dc", "torch"]:
             return
-        self._last_run_success = bool(
-            await getattr(self._device, f"set_{self._key}")(False)
-        )
-        if self._last_run_success:
-            self._attr_is_on = False
-            self._last_action = "Off"
+        await getattr(self._device, f"set_{self._key}")(False)
+        self._attr_is_on = False
+        self._last_state = False
+        self._last_connected = self._coordinator.connected
+        self._last_action = "Off"
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs) -> None:
-        """Turn entity off"""
+        """Turn entity on"""
         if self._key not in ["ac", "dc", "torch"]:
             return
-        self._last_run_success = bool(
-            await getattr(self._device, f"set_{self._key}")(True)
-        )
-        if self._last_run_success:
-            self._attr_is_on = True
-            self._last_action = "On"
+        await getattr(self._device, f"set_{self._key}")(True)
+        self._attr_is_on = True
+        self._last_state = True
+        self._last_connected = self._coordinator.connected
+        self._last_action = "On"
         self.async_write_ha_state()
 
     @callback
@@ -136,10 +143,15 @@ class AllpowersBLESwitch(
         """Handle updated data from the coordinator"""
         # Notifications arrive in bursts (~1/s per battery): skip redundant
         # state writes so unchanged switches do not fire state_changed events.
-        is_on = self.is_on
-        if is_on == self._last_state:
+        # Connection changes are always written because assumed_state depends
+        # on them.
+        is_on = self._device_is_on()
+        connected = self._coordinator.connected
+        if is_on == self._last_state and connected == self._last_connected:
             return
+        self._attr_is_on = is_on
         self._last_state = is_on
+        self._last_connected = connected
         self.async_write_ha_state()
 
     @property
@@ -148,21 +160,9 @@ class AllpowersBLESwitch(
         return True
 
     @property
-    def is_on(self) -> bool | None:
-        """Return true if device is on"""
-        if self._key == "ac":
-            return self._device.ac_on
-        elif self._key == "dc":
-            return self._device.dc_on
-        elif self._key == "torch":
-            return self._device.light_on
-        else:
-            return False
-
-    @property
     def assumed_state(self) -> bool:
-        """Returns the last known state if unable to access real state of entity"""
-        return self._last_action == "On"
+        """Return True when the real state cannot be read from the device."""
+        return not self._coordinator.connected
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:

@@ -7,6 +7,7 @@ from bleak_retry_connector import BLEAK_RETRY_EXCEPTIONS as BLEAK_EXCEPTIONS
 import voluptuous as vol
 
 from homeassistant import config_entries
+from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_discovered_service_info,
@@ -46,6 +47,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         }
         return await self.async_step_user()
 
+    async def _async_request_active_scan(self) -> None:
+        """Request a short active scan to expose scan-response-only names."""
+        request_active_scan = getattr(bluetooth, "async_request_active_scan", None)
+        if request_active_scan is None:
+            return
+        try:
+            await request_active_scan(self.hass, duration=5)
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug("Could not request an active Bluetooth scan", exc_info=True)
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -80,6 +91,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if discovery := self._discovery_info:
             self._discovered_devices[discovery.address] = discovery
         else:
+            if user_input is None:
+                # The runtime callback only needs passive advertisements, but
+                # discovery by local_name may need the scan response.
+                await self._async_request_active_scan()
             current_addresses = self._async_current_ids()
             for discovery in async_discovered_service_info(self.hass):
                 if (

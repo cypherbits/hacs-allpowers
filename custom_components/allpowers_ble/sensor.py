@@ -104,6 +104,7 @@ class AllpowersBLESensor(
         self._coordinator = coordinator
         self._device = device
         self._key = description.key
+        self._last_connected: bool | None = None
         self.entity_description = description
         self._attr_unique_id = f"{device.address}_{self._key}"
         self._attr_device_info = DeviceInfo(
@@ -121,12 +122,16 @@ class AllpowersBLESensor(
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator"""
         value = getattr(self._device, self._key)
+        connected = self._coordinator.connected
         # Notifications arrive in bursts (~1/s per battery): only write the
         # state when the value actually changed, otherwise every notification
         # fires a state_changed event and wakes up listeners for nothing.
-        if value == self._attr_native_value:
+        # Connection changes must still be written because assumed_state
+        # depends on them.
+        if value == self._attr_native_value and connected == self._last_connected:
             return
         self._attr_native_value = value
+        self._last_connected = connected
         self.async_write_ha_state()
 
     @property
